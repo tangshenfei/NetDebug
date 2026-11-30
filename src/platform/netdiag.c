@@ -958,3 +958,273 @@ int nd_net_dns_query(const char *name, const char *type, const char *server,
     }
     return ans_count;
 }
+
+
+/* ---------- 报文构造发送 ---------- */
+
+int nd_net_probe(const char *proto, const char *host, int port,
+                 const unsigned char *payload, size_t len, int wait_reply,
+                 int timeout_ms, nd_probe_result *out)
+{
+    int is_udp;
+    int fd;
+    nd_addr target;
+    char spec[300];
+    uint64_t t0;
+
+    if (!proto || !host || !host[0] || !payload || !len || !out)
+        return -1;
+    if (len > 2048)
+        len = 2048;
+    if (timeout_ms <= 0)
+        timeout_ms = 1000;
+    memset(out, 0, sizeof(*out));
+    is_udp = !strcmp(proto, "udp");
+
+    if (strchr(host, ':'))
+        snprintf(spec, sizeof(spec), "[%s]:%d", host, port);
+    else
+        snprintf(spec, sizeof(spec), "%s:%d", host, port);
+    if (nd_addr_parse(spec, port, &target) != 0) {
+        snprintf(out->err, sizeof(out->err), "目标地址不合法");
+        return -1;
+    }
+
+    fd = nd_net_socket(target.family, is_udp ? SOCK_DGRAM : SOCK_STREAM);
+    if (fd < 0) {
+        snprintf(out->err, sizeof(out->err), "创建套接字失败");
+        return -1;
+    }
+    nd_net_set_timeouts(fd, timeout_ms, timeout_ms);
+
+    t0 = nd_monotonic_ms();
+    if (!is_udp) {
+        if (nd_net_connect(fd, &target, timeout_ms, NULL) != 0) {
+            snprintf(out->err, sizeof(out->err), "连接失败");
+            nd_net_close(fd);
+            out->dur_ms = (int)(nd_monotonic_ms() - t0);
+            return -1;
+        }
+        out->connected = 1;
+        if (nd_net_send_all(fd, payload, len, timeout_ms) != 0) {
+            snprintf(out->err, sizeof(out->err), "发送失败（连接已断开？）");
+            nd_net_close(fd);
+            out->dur_ms = (int)(nd_monotonic_ms() - t0);
+            return -1;
+        }
+        out->sent = (int)len;
+    } else {
+        if (nd_net_sendto(fd, payload, len, &target, timeout_ms) != 0) {
+            snprintf(out->err, sizeof(out->err), "发送失败");
+            nd_net_close(fd);
+            out->dur_ms = (int)(nd_monotonic_ms() - t0);
+            return -1;
+        }
+        out->connected = 1;
+        out->sent = (int)len;
+    }
+
+    if (wait_reply) {
+        /* 尽量把同一个报文周期的响应读全：第一段等到超时，随后再读一轮
+         * 已就绪的数据，避免大响应只显示前几千字节。 */
+        int n = nd_net_recv_some(fd, out->rx, sizeof(out->rx) - 1, timeout_ms);
+        if (n > 0) {
+            int more;
+            out->rx_len = n;
+            while (out->rx_len < (int)(sizeof(out->rx) - 1)) {
+                more = nd_net_recv_some(fd, out->rx + out->rx_len,
+                                        sizeof(out->rx) - 1 - (size_t)out->rx_len, 100);
+                if (more <= 0)
+                    break;
+                out->rx_len += more;
+            }
+        }
+    }
+    out->dur_ms = (int)(nd_monotonic_ms() - t0);
+    out->rx[out->rx_len] = 0;
+    nd_net_close(fd);
+    return 0;
+}
+
+/* ---------- Traceroute ---------- */
+
+#ifdef _WIN32
+
+/* 用 IcmpSendEcho 的 IP_OPTION_INFORMATION.Ttl 做逐跳探测 */
+int nd_net_traceroute(const char *host, int max_hops, int timeout_ms,
+                      nd_hop *out, int cap, char *err, size_t errlen)
+{
+    struct in_addr addr;
+    HANDLE h;
+    char payload[32];
+    int ttl, n = 0;
+    DWORD last_err = 0;
+
+    if (!host || !host[0] || !out || cap <= 0)
+        return -1;
+    if (max_hops <= 0 || max_hops > 64)
+        max_hops = 30;
+    if (timeout_ms <= 0)
+        timeout_ms = 1000;
+    if (resolve_v4(host, &addr, err, errlen) != 0)
+        return -1;
+
+    h = IcmpCreateFile();
+    if (h == INVALID_HANDLE_VALUE) {
+        snprintf(err, errlen, "创建 ICMP 句柄失败（需要管理员权限）");
+        return -1;
+    }
+    memset(payload, 0x42, sizeof(payload));
+
+    for (ttl = 1; ttl <= max_hops && n < cap; ttl++) {
+        static char reply[1024];
+        IP_OPTION_INFORMATION opt;
+        DWORD rc;
+        uint64_t t0 = nd_monotonic_ms();
+
+        memset(&opt, 0, sizeof(opt));
+        opt.Ttl = (UCHAR)ttl;
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].ttl = ttl;
+
+        rc = IcmpSendEcho(h, addr.s_addr, payload, sizeof(payload), &opt,
+                          reply, sizeof(reply), (DWORD)timeout_ms);
+        if (rc == 0) {
+            last_err = GetLastError();
+            out[n].rtt_us = (int)((nd_monotonic_ms() - t0) * 1000);
+            snprintf(out[n].err, sizeof(out[n].err),
+                     last_err == 5 || last_err == ERROR_ACCESS_DENIED
+                         ? "ICMP 被系统拒绝"
+                         : "超时");
+        } else {
+            PICMP_ECHO_REPLY rep = (PICMP_ECHO_REPLY)reply;
+            struct in_addr from;
+            from.s_addr = rep->Address;
+            out[n].rtt_us = (int)rep->RoundTripTime * 1000;
+            inet_ntop(AF_INET, &from, out[n].addr, sizeof(out[n].addr));
+            out[n].ok = 1;
+            /* 到达目标：地址与目标一致，或状态是目的可达 */
+            if (rep->Address == addr.s_addr || rep->Status == IP_SUCCESS)
+                last_err = 0xFFFFFFFFu; /* 标记完成 */
+        }
+        n++;
+        if (last_err == 5 || last_err == ERROR_ACCESS_DENIED) {
+            /* 所有跳都会失败，直接结束并返回错误 */
+            snprintf(err, errlen, "ICMP 被系统拒绝，请以管理员身份运行 NetDebug");
+            IcmpCloseHandle(h);
+            return -1;
+        }
+        if (last_err == 0xFFFFFFFFu)
+            break;
+    }
+    IcmpCloseHandle(h);
+    return n;
+}
+
+#else
+
+/* POSIX：raw ICMP + IP_TTL，同一套发送/接收逻辑 */
+int nd_net_traceroute(const char *host, int max_hops, int timeout_ms,
+                      nd_hop *out, int cap, char *err, size_t errlen)
+{
+    struct in_addr addr;
+    int fd, ttl, n = 0, done = 0;
+
+    if (!host || !host[0] || !out || cap <= 0)
+        return -1;
+    if (max_hops <= 0 || max_hops > 64)
+        max_hops = 30;
+    if (timeout_ms <= 0)
+        timeout_ms = 1000;
+    if (resolve_v4(host, &addr, err, errlen) != 0)
+        return -1;
+
+    fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    if (fd < 0) {
+        snprintf(err, errlen, "无法创建 ICMP 套接字（需要 root 或 CAP_NET_RAW）");
+        return -1;
+    }
+
+    for (ttl = 1; ttl <= max_hops && n < cap && !done; ttl++) {
+        unsigned char pkt[64];
+        struct icmphdr *icmp = (struct icmphdr *)pkt;
+        struct sockaddr_in dst;
+        struct pollfd pfd;
+        uint64_t t0;
+        int got = 0;
+        uint16_t ident = (uint16_t)(nd_wall_ms() & 0xffff);
+
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_addr = addr;
+        setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
+
+        memset(pkt, 0, sizeof(pkt));
+        icmp->type = ICMP_ECHO;
+        icmp->un.echo.id = htons(ident);
+        icmp->un.echo.sequence = htons((uint16_t)ttl);
+        icmp->checksum = icmp_csum(pkt, sizeof(pkt));
+
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].ttl = ttl;
+        t0 = nd_monotonic_ms();
+        if (sendto(fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
+            snprintf(out[n].err, sizeof(out[n].err), "发送失败");
+            n++;
+            continue;
+        }
+
+        {
+            uint64_t deadline = t0 + (uint64_t)timeout_ms;
+            while (!got) {
+                uint64_t now = nd_monotonic_ms();
+                int pr;
+                if (now >= deadline)
+                    break;
+                pfd.fd = fd;
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                pr = poll(&pfd, 1, (int)(deadline - now));
+                if (pr <= 0)
+                    continue;
+                {
+                    unsigned char buf[1500];
+                    struct sockaddr_in from;
+                    socklen_t fl = sizeof(from);
+                    int rn = (int)recvfrom(fd, buf, sizeof(buf), 0,
+                                           (struct sockaddr *)&from, &fl);
+                    int ihl, type;
+                    char ipbuf[64];
+                    if (rn < 20)
+                        continue;
+                    ihl = (buf[0] & 0x0f) * 4;
+                    if (rn < ihl + 8)
+                        continue;
+                    type = buf[ihl];
+                    if (type != ICMP_ECHOREPLY && type != ICMP_TIME_EXCEEDED &&
+                        type != ICMP_DEST_UNREACH)
+                        continue;
+                    inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
+                    nd_strlcpy(out[n].addr, ipbuf, sizeof(out[n].addr));
+                    out[n].ok = 1;
+                    out[n].rtt_us = (int)((nd_monotonic_ms() - t0) * 1000);
+                    if (type == ICMP_ECHOREPLY &&
+                        from.sin_addr.s_addr == addr.s_addr)
+                        done = 1;
+                    got = 1;
+                }
+            }
+        }
+        if (!got) {
+            out[n].rtt_us = (int)((nd_monotonic_ms() - t0) * 1000);
+            snprintf(out[n].err, sizeof(out[n].err), "超时");
+        }
+        n++;
+        if (done)
+            break;
+    }
+    close(fd);
+    return n;
+}
+
+#endif

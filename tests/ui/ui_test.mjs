@@ -940,7 +940,7 @@ beginCase('网络诊断：子网计算、ARP、DNS、端口扫描');
   await sleep(800);
   check(await p.ev("!document.getElementById('diag-view').classList.contains('hidden')"), '诊断视图打开');
   const tabs = await p.ev("[...document.querySelectorAll('.diag-tab')].map(b => b.textContent)");
-  for (const k of ['Ping', '端口扫描', 'DNS 查询', 'ARP 表', '子网计算']) {
+  for (const k of ['Ping', '路由追踪', '端口扫描', '报文发送', 'DNS 查询', 'ARP 表', '子网计算']) {
     check(tabs.includes(k), `有 ${k} 标签`);
   }
 
@@ -1000,6 +1000,35 @@ beginCase('网络诊断：子网计算、ARP、DNS、端口扫描');
   await sleep(3000);
   const pingTxt = await p.ev("document.getElementById('ping-out').innerText");
   check(pingTxt.length > 0, 'Ping 有反馈（成功或明确错误）');
+
+  /* 报文发送：向管理面发一段 HTTP 请求，应收到响应且显示 hexdump */
+  await p.ev("document.querySelector('.diag-tab[data-dtab=probe]').click()");
+  await sleep(400);
+  await p.ev(`(() => {
+    document.getElementById('probe-proto').value = 'tcp';
+    document.getElementById('probe-host').value = '127.0.0.1';
+    document.getElementById('probe-port').value = String(${rt.port});
+    const req = 'GET /api/meta HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n';
+    document.getElementById('probe-hex').value = [...req]
+      .map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  })()`);
+  await p.ev("document.getElementById('probe-run').click()");
+  await sleep(3000);
+  const probeSum = await p.ev("document.getElementById('probe-summary').innerText");
+  const probeOut = await p.ev("document.getElementById('probe-out').innerText");
+  check(probeSum.includes('发出'), `报文发送有摘要（${probeSum}）`);
+  check(probeOut.includes('发出'), '显示发出内容');
+  check(/\|.*\|/.test(probeOut), 'hexdump 带 ASCII 列');
+
+  /* 路由追踪：ICMP 受限时须给出明确提示而不是白屏 */
+  await p.ev("document.querySelector('.diag-tab[data-dtab=trace]').click()");
+  await sleep(400);
+  await setVal(p.ev, 'trace-host', '127.0.0.1');
+  await setVal(p.ev, 'trace-hops', '2');
+  await p.ev("document.getElementById('trace-run').click()");
+  await sleep(3000);
+  const traceTxt = await p.ev("document.getElementById('trace-out').innerText");
+  check(traceTxt.length > 0, '路由追踪有反馈（跳表或明确错误）');
 
   await p.ev(`(() => {
     const t = [...document.querySelectorAll('#tabs .tab')].find((x) => x.innerText.includes('网络诊断'));

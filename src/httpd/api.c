@@ -1254,6 +1254,161 @@ int nd_api_handle(void *vreq)
         return 1;
     }
 
+    /* 报文构造发送：TCP/UDP 原始字节，可选等响应 */
+    if (!strcmp(req->path, "/api/net/probe") && is_post) {
+        cJSON *jb = cJSON_Parse(req->body ? req->body : "");
+        const char *proto = jb ? cJSON_GetStringValue(cJSON_GetObjectItem(jb, "proto")) : NULL;
+        const char *host = jb ? cJSON_GetStringValue(cJSON_GetObjectItem(jb, "host")) : NULL;
+        const char *hex = jb ? cJSON_GetStringValue(cJSON_GetObjectItem(jb, "hex")) : NULL;
+        int port = jb ? (int)cJSON_GetNumberValue(cJSON_GetObjectItem(jb, "port")) : 0;
+        int wait = jb ? (int)cJSON_GetNumberValue(cJSON_GetObjectItem(jb, "wait_reply")) : 1;
+        int timeout = jb ? (int)cJSON_GetNumberValue(cJSON_GetObjectItem(jb, "timeout_ms")) : 0;
+        unsigned char payload[2048];
+        size_t plen = 0;
+        nd_probe_result pr;
+        cJSON *res;
+
+        if (!host || !host[0] || !hex || !hex[0]) {
+            cJSON_Delete(jb);
+            nd_http_error_json(req->fd, 400, ND_E_PARAM, "缺少目标或报文内容");
+            return 1;
+        }
+        /* 十六进制串 → 字节（允许空格/冒号/换行分隔） */
+        {
+            int hi = -1;
+            for (const char *p = hex; *p && plen < sizeof(payload); p++) {
+                int v;
+                if (*p >= '0' && *p <= '9')
+                    v = *p - '0';
+                else if (*p >= 'a' && *p <= 'f')
+                    v = *p - 'a' + 10;
+                else if (*p >= 'A' && *p <= 'F')
+                    v = *p - 'A' + 10;
+                else
+                    continue;
+                if (hi < 0)
+                    hi = v;
+                else {
+                    payload[plen++] = (unsigned char)((hi << 4) | v);
+                    hi = -1;
+                }
+            }
+        }
+        if (plen == 0) {
+            cJSON_Delete(jb);
+            nd_http_error_json(req->fd, 400, ND_E_PARAM, "报文不是合法的十六进制");
+            return 1;
+        }
+        if (nd_net_probe(proto && proto[0] ? proto : "tcp", host, port, payload, plen,
+                         wait, timeout, &pr) != 0) {
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddBoolToObject(e, "ok", 0);
+            cJSON_AddStringToObject(e, "error", pr.err[0] ? pr.err : "发送失败");
+            cJSON_AddNumberToObject(e, "dur_ms", pr.dur_ms);
+            nd_http_json(req->fd, 200, e);
+            cJSON_Delete(e);
+            cJSON_Delete(jb);
+            return 1;
+        }
+        res = cJSON_CreateObject();
+        cJSON_AddBoolToObject(res, "ok", 1);
+        cJSON_AddStringToObject(res, "host", host);
+        cJSON_AddNumberToObject(res, "port", port);
+        cJSON_AddNumberToObject(res, "sent", pr.sent);
+        cJSON_AddNumberToObject(res, "rx_len", pr.rx_len);
+        cJSON_AddNumberToObject(res, "dur_ms", pr.dur_ms);
+        {
+            /* 发送内容与响应都转成 hex + 可打印 ASCII，前端直接展示 */
+            char *tx_hex = (char *)malloc(plen * 2 + 1);
+            char *rx_hex = (char *)malloc((size_t)pr.rx_len * 2 + 1);
+            if (tx_hex) {
+                static const char *hd = "0123456789abcdef";
+                for (size_t k = 0; k < plen; k++) {
+                    tx_hex[k * 2] = hd[(payload[k] >> 4) & 0xf];
+                    tx_hex[k * 2 + 1] = hd[payload[k] & 0xf];
+                }
+                tx_hex[plen * 2] = '\0';
+                cJSON_AddStringToObject(res, "tx_hex", tx_hex);
+                free(tx_hex);
+            }
+            if (rx_hex) {
+                static const char *hd = "0123456789abcdef";
+                for (int k = 0; k < pr.rx_len; k++) {
+                    rx_hex[(size_t)k * 2] = hd[(pr.rx[k] >> 4) & 0xf];
+                    rx_hex[(size_t)k * 2 + 1] = hd[pr.rx[k] & 0xf];
+                }
+                rx_hex[(size_t)pr.rx_len * 2] = '\0';
+                cJSON_AddStringToObject(res, "rx_hex", rx_hex);
+                free(rx_hex);
+            }
+            {
+                char *rx_txt = (char *)malloc((size_t)pr.rx_len + 1);
+                if (rx_txt) {
+                    int k;
+                    for (k = 0; k < pr.rx_len; k++) {
+                        unsigned char c = pr.rx[k];
+                        rx_txt[k] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+                    }
+                    rx_txt[pr.rx_len] = '\0';
+                    cJSON_AddStringToObject(res, "rx_text", rx_txt);
+                    free(rx_txt);
+                }
+            }
+        }
+        nd_http_json(req->fd, 200, res);
+        cJSON_Delete(res);
+        cJSON_Delete(jb);
+        return 1;
+    }
+
+    /* Traceroute */
+    if (!strcmp(req->path, "/api/net/trace") && is_post) {
+        cJSON *jb = cJSON_Parse(req->body ? req->body : "");
+        const char *host = jb ? cJSON_GetStringValue(cJSON_GetObjectItem(jb, "host")) : NULL;
+        int max_hops = jb ? (int)cJSON_GetNumberValue(cJSON_GetObjectItem(jb, "max_hops")) : 0;
+        int timeout = jb ? (int)cJSON_GetNumberValue(cJSON_GetObjectItem(jb, "timeout_ms")) : 0;
+        nd_hop hops[64];
+        char err[256] = "";
+        int n, i;
+        cJSON *res;
+
+        if (!host || !host[0]) {
+            cJSON_Delete(jb);
+            nd_http_error_json(req->fd, 400, ND_E_PARAM, "缺少目标地址");
+            return 1;
+        }
+        if (max_hops <= 0)
+            max_hops = 20;
+        if (timeout <= 0)
+            timeout = 1000;
+        n = nd_net_traceroute(host, max_hops, timeout, hops, 64, err, sizeof(err));
+        if (n < 0) {
+            cJSON_Delete(jb);
+            nd_http_error_json(req->fd, 400, ND_E_PARAM, err[0] ? err : "traceroute 失败");
+            return 1;
+        }
+        res = cJSON_CreateObject();
+        cJSON_AddStringToObject(res, "host", host);
+        {
+            cJSON *arr = cJSON_CreateArray();
+            for (i = 0; i < n; i++) {
+                cJSON *o = cJSON_CreateObject();
+                cJSON_AddNumberToObject(o, "ttl", hops[i].ttl);
+                cJSON_AddBoolToObject(o, "ok", hops[i].ok);
+                cJSON_AddNumberToObject(o, "rtt_us", (double)hops[i].rtt_us);
+                cJSON_AddStringToObject(o, "addr", hops[i].addr);
+                if (hops[i].err[0])
+                    cJSON_AddStringToObject(o, "err", hops[i].err);
+                cJSON_AddItemToArray(arr, o);
+            }
+            cJSON_AddItemToObject(res, "hops", arr);
+        }
+        nd_http_json(req->fd, 200, res);
+        cJSON_Delete(res);
+        cJSON_Delete(jb);
+        return 1;
+    }
+
     if (!strcmp(req->path, "/api/serial/ports") && is_get) {
         nd_serial_port ports[64];
         size_t n = 0;

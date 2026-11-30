@@ -351,6 +351,9 @@ body {
 .diag-row .d-muted { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diag-row .d-port-open { color: #7ee787; font-weight: 600; }
 .diag-out .conn-note { padding: 18px 10px; }
+.diag-out { white-space: pre-wrap; }
+.probe-sec { color: var(--muted); margin: 6px 0 2px; font-size: 11px; }
+.probe-sec:first-child { margin-top: 0; }
 
 /* 详情页「传输记录」区块（FTP / TFTP） */
 .svc-xfer-head { display: flex; align-items: center; gap: 10px; }

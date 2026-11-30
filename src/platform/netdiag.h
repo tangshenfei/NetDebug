@@ -58,6 +58,37 @@ typedef struct nd_dns_ans {
 int nd_net_dns_query(const char *name, const char *type, const char *server,
                      nd_dns_ans *out, int cap, char *err, size_t errlen);
 
+/* ---------- 报文构造发送 ---------- */
+
+typedef struct nd_probe_result {
+    int      sent;          /* 实际发出的字节数 */
+    int      rx_len;        /* 收到的字节数，0 = 无响应 */
+    int      dur_ms;        /* 从发出到收完的耗时 */
+    int      connected;     /* TCP 是否连接成功（UDP 恒为 1） */
+    char     err[128];
+    unsigned char rx[2048]; /* 响应原始字节 */
+} nd_probe_result;
+
+/* 向 host:port 发送一段原始报文（TCP 或 UDP），可选等待响应。
+ * payload 长度 1..2048。返回 0 成功（含无响应），<0 失败。 */
+int nd_net_probe(const char *proto, const char *host, int port,
+                 const unsigned char *payload, size_t len, int wait_reply,
+                 int timeout_ms, nd_probe_result *out);
+
+/* ---------- Traceroute ---------- */
+
+typedef struct nd_hop {
+    int  ttl;
+    int  ok;            /* 1 = 收到回应 */
+    int  rtt_us;
+    char addr[64];      /* 该跳地址 */
+    char err[64];
+} nd_hop;
+
+/* 逐跳探测到 host，最多 max_hops 跳。返回跳数，<0 = 错误。 */
+int nd_net_traceroute(const char *host, int max_hops, int timeout_ms,
+                      nd_hop *out, int cap, char *err, size_t errlen);
+
 #ifdef __cplusplus
 }
 #endif

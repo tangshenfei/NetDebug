@@ -3183,6 +3183,112 @@
     sum.innerHTML = `<b>${intToIp(network)}/${prefix}</b>`;
   }
 
+  async function runTrace() {
+    const host = $('#trace-host').value.trim();
+    const out = $('#trace-out');
+    const sum = $('#trace-summary');
+    if (!host) return diagNote(out, '请填写目标地址');
+    out.innerHTML = '<div class="conn-note">正在逐跳探测，跳数多时需要一会儿…</div>';
+    sum.textContent = '';
+    try {
+      const r = await api('/api/net/trace', {
+        method: 'POST',
+        body: JSON.stringify({
+          host,
+          max_hops: Number($('#trace-hops').value) || 20,
+          timeout_ms: Number($('#trace-timeout').value) || 1000,
+        }),
+      });
+      if (r.error) {
+        diagNote(out, errText(r));
+        return;
+      }
+      out.innerHTML = r.hops
+        .map((x) => {
+          const ok = x.ok;
+          return `<div class="diag-row" style="grid-template-columns:44px 60px 1fr">
+            <span class="d-seq">${x.ttl}</span>
+            <span class="${ok ? 'd-ok' : 'd-bad'}">${ok ? fmtMs(x.rtt_us) : '超时'}</span>
+            <span class="d-muted">${ok ? h(x.addr) : h(x.err || '*')}</span>
+          </div>`;
+        })
+        .join('');
+      const reached = r.hops.filter((x) => x.ok).length;
+      sum.innerHTML = `共 <b>${r.hops.length}</b> 跳 · 有回应 <b>${reached}</b> 跳`;
+    } catch (e) {
+      diagNote(out, errText(e));
+    }
+  }
+
+  /* 把 hex 串格式化成经典 hexdump（16 字节一行 + ASCII 列） */
+  function hexdump(hex) {
+    const bytes = [];
+    for (let i = 0; i + 1 < hex.length; i += 2) bytes.push(parseInt(hex.substr(i, 2), 16));
+    const lines = [];
+    for (let off = 0; off < bytes.length; off += 16) {
+      const chunk = bytes.slice(off, off + 16);
+      const hx = chunk.map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(47, ' ');
+      const asc = chunk.map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.')).join('');
+      lines.push(`${off.toString(16).padStart(4, '0')}  ${hx}  |${asc}|`);
+    }
+    return lines.join('\n');
+  }
+
+  async function runProbe() {
+    const host = $('#probe-host').value.trim();
+    const hex = $('#probe-hex').value.trim();
+    const out = $('#probe-out');
+    const sum = $('#probe-summary');
+    if (!host || !hex) return diagNote(out, '请填写目标地址和报文内容');
+    out.innerHTML = '<div class="conn-note">发送中…</div>';
+    sum.textContent = '';
+    try {
+      const r = await api('/api/net/probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          proto: $('#probe-proto').value,
+          host,
+          port: Number($('#probe-port').value) || 0,
+          hex,
+          wait_reply: $('#probe-wait').checked ? 1 : 0,
+          timeout_ms: Number($('#probe-timeout').value) || 1000,
+        }),
+      });
+      if (r.error || r.ok === 0) {
+        diagNote(out, errText(r) || r.error || '发送失败');
+        sum.innerHTML = `耗时 <b>${r.dur_ms || 0}ms</b>`;
+        return;
+      }
+      const parts = [];
+      parts.push(`<div class="probe-sec">发出 ${r.sent} 字节</div>${h(hexdump(r.tx_hex || ''))}`);
+      if (r.rx_len) {
+        parts.push(
+          `<div class="probe-sec">收到 ${r.rx_len} 字节 · 耗时 ${r.dur_ms}ms</div>${h(
+            hexdump(r.rx_hex || '')
+          )}`
+        );
+      } else {
+        parts.push(`<div class="probe-sec">没有收到响应（等待 ${Number($('#probe-timeout').value) || 1000}ms）</div>`);
+      }
+      out.innerHTML = parts.join('');
+      sum.innerHTML = `发出 <b>${r.sent}</b> 字节 · 收到 <b>${r.rx_len}</b> 字节 · 耗时 <b>${r.dur_ms}ms</b>`;
+    } catch (e) {
+      diagNote(out, errText(e));
+    }
+  }
+
+  $('#probe-run').addEventListener('click', runProbe);
+  $('#probe-hex').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runProbe();
+  });
+  $('#probe-host').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runProbe();
+  });
+  $('#trace-run').addEventListener('click', runTrace);
+  $('#trace-host').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runTrace();
+  });
+
   $('#btn-diag').addEventListener('click', openDiagPanel);
   $('#diag-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('.diag-tab');
