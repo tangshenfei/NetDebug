@@ -35,6 +35,11 @@ int  nd_pick_file(char *out, size_t cap);
 /* 系统错误码 → 可读文本（Win: FormatMessage，POSIX: strerror） */
 char *nd_sys_error(int err, char *buf, size_t cap);
 
+/* 以管理员身份（UAC）运行当前可执行文件并等待其退出。
+ * args 是追加给自身的命令行参数（UTF-8）。
+ * 返回 0 = 正常结束；-1 = 用户在 UAC 中取消；-2 = 无法提权/不支持；-3 = 等待超时。 */
+int  nd_run_elevated_self(const char *args, int wait_ms);
+
 #ifdef __cplusplus
 }
 #endif

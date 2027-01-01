@@ -604,3 +604,52 @@ int nd_read_file(const char *path, void **out, size_t *len)
     *len = n;
     return 0;
 }
+
+int nd_run_elevated_self(const char *args, int wait_ms)
+{
+#ifdef _WIN32
+    wchar_t exe[MAX_PATH * 2];
+    wchar_t wargs[2048];
+    SHELLEXECUTEINFOW sei;
+    DWORD n;
+
+    n = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
+    if (n == 0 || n >= sizeof(exe) / sizeof(exe[0]))
+        return -2;
+    if (MultiByteToWideChar(CP_UTF8, 0, args ? args : "", -1, wargs,
+                            (int)(sizeof(wargs) / sizeof(wargs[0]))) == 0)
+        return -2;
+
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe;
+    sei.lpParameters = wargs;
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei)) {
+        DWORD e = GetLastError();
+        ND_LOGI("runas 提权失败: error=%lu", (unsigned long)e);
+        if (e == ERROR_CANCELLED)
+            return -1;
+        return -2;
+    }
+    if (!sei.hProcess)
+        return -2;
+    {
+        DWORD wr = WaitForSingleObject(sei.hProcess, (DWORD)(wait_ms > 0 ? wait_ms : 30000));
+        DWORD code = 1;
+        GetExitCodeProcess(sei.hProcess, &code);
+        CloseHandle(sei.hProcess);
+        if (wr == WAIT_TIMEOUT)
+            return -3;
+        if (code != 0)
+            return -2;
+    }
+    return 0;
+#else
+    (void)args;
+    (void)wait_ms;
+    return -2; /* Linux 无 UAC；需要 root 时请在启动前配置权限 */
+#endif
+}

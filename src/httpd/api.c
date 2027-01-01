@@ -1042,6 +1042,63 @@ static int path_id(const char *path, const char *prefix, uint64_t *id, const cha
     return 0;
 }
 
+/* ---------- 网络诊断提权辅助 ----------
+ * 非管理员下 ICMP 被系统拒绝时，把请求写成临时 JSON，用当前 exe 以
+ * 管理员身份（ShellExecuteEx "runas"）跑一次 --netdiag-elevated 辅助进程，
+ * 等它写回结果后再读出来。用户取消 UAC 时返回 NULL 并给出明确原因。 */
+static cJSON *netdiag_elevated_call(cJSON *req, int wait_ms, char *err, size_t errlen)
+{
+    static atomic_uint seq;
+    char reqpath[700], respath[720], args[900];
+    char *js;
+    unsigned id;
+    int rc;
+    void *rbuf = NULL;
+    size_t rlen = 0;
+    cJSON *res = NULL;
+
+    if (getenv("NETDEBUG_NO_UAC")) {
+        snprintf(err, errlen, "需要管理员权限执行（当前环境已禁用提权）");
+        return NULL;
+    }
+    id = (unsigned)atomic_fetch_add(&seq, 1) + 1;
+    snprintf(reqpath, sizeof(reqpath), "%selev_%llu_%u.json", nd_config_dir(),
+             (unsigned long long)nd_wall_ms(), id);
+    js = cJSON_PrintUnformatted(req);
+    if (!js) {
+        snprintf(err, errlen, "无法生成请求");
+        return NULL;
+    }
+    if (nd_write_file(reqpath, js, strlen(js)) != 0) {
+        free(js);
+        snprintf(err, errlen, "无法写入临时请求文件");
+        return NULL;
+    }
+    free(js);
+
+    snprintf(args, sizeof(args), "--netdiag-elevated \"%s\"", reqpath);
+    rc = nd_run_elevated_self(args, wait_ms);
+    if (rc == -1) {
+        snprintf(err, errlen, "已取消管理员授权（Ping / 路由追踪需要管理员权限）");
+    } else if (rc == -3) {
+        snprintf(err, errlen, "等待管理员授权超时");
+    } else if (rc != 0) {
+        snprintf(err, errlen, "无法申请管理员权限");
+    } else {
+        snprintf(respath, sizeof(respath), "%s.out", reqpath);
+        if (nd_read_file(respath, &rbuf, &rlen) == 0 && rbuf) {
+            res = cJSON_Parse((const char *)rbuf);
+            free(rbuf);
+        }
+        if (!res)
+            snprintf(err, errlen, "管理员进程没有返回结果");
+    }
+    remove(reqpath);
+    snprintf(respath, sizeof(respath), "%s.out", reqpath);
+    remove(respath);
+    return res;
+}
+
 int nd_api_handle(void *vreq)
 {
     nd_http_req *req = (nd_http_req *)vreq;
@@ -1105,6 +1162,44 @@ int nd_api_handle(void *vreq)
             cJSON_Delete(jb);
             nd_http_error_json(req->fd, 400, ND_E_PARAM, "ping 参数不合法");
             return 1;
+        }
+        /* 非管理员下 ICMP 被系统拒绝：自动走 UAC 提权辅助进程重试一次 */
+        if (n > 0) {
+            int denied = 1;
+            for (i = 0; i < n; i++)
+                if (replies[i].ok || !strstr(replies[i].err, "拒绝"))
+                    denied = 0;
+            if (denied) {
+                char eerr[256] = "";
+                cJSON *erq = cJSON_CreateObject();
+                cJSON *er;
+                cJSON_AddStringToObject(erq, "action", "ping");
+                cJSON_AddStringToObject(erq, "host", host);
+                cJSON_AddNumberToObject(erq, "count", count);
+                cJSON_AddNumberToObject(erq, "size", size);
+                cJSON_AddNumberToObject(erq, "timeout_ms", timeout);
+                er = netdiag_elevated_call(erq, count * (timeout + 1000) + 10000,
+                                           eerr, sizeof(eerr));
+                cJSON_Delete(erq);
+                if (er) {
+                    const char *em =
+                        cJSON_GetStringValue(cJSON_GetObjectItem(er, "error"));
+                    if (em) {
+                        cJSON_Delete(jb);
+                        cJSON_Delete(er);
+                        nd_http_error_json(req->fd, 400, ND_E_PARAM, em);
+                        return 1;
+                    }
+                    nd_http_json(req->fd, 200, er);
+                    cJSON_Delete(er);
+                    cJSON_Delete(jb);
+                    return 1;
+                }
+                cJSON_Delete(jb);
+                nd_http_error_json(req->fd, 400, ND_E_PARAM,
+                                   eerr[0] ? eerr : "提权失败");
+                return 1;
+            }
         }
         res = cJSON_CreateObject();
         cJSON_AddStringToObject(res, "host", host);
@@ -1383,6 +1478,38 @@ int nd_api_handle(void *vreq)
             timeout = 1000;
         n = nd_net_traceroute(host, max_hops, timeout, hops, 64, err, sizeof(err));
         if (n < 0) {
+            if (strstr(err, "拒绝")) {
+                char eerr[256] = "";
+                cJSON *erq = cJSON_CreateObject();
+                cJSON *er;
+                int wait_ms = max_hops * (timeout + 1000) + 15000;
+                if (wait_ms > 90000)
+                    wait_ms = 90000;
+                cJSON_AddStringToObject(erq, "action", "trace");
+                cJSON_AddStringToObject(erq, "host", host);
+                cJSON_AddNumberToObject(erq, "max_hops", max_hops);
+                cJSON_AddNumberToObject(erq, "timeout_ms", timeout);
+                er = netdiag_elevated_call(erq, wait_ms, eerr, sizeof(eerr));
+                cJSON_Delete(erq);
+                if (er) {
+                    const char *em =
+                        cJSON_GetStringValue(cJSON_GetObjectItem(er, "error"));
+                    if (em) {
+                        cJSON_Delete(jb);
+                        cJSON_Delete(er);
+                        nd_http_error_json(req->fd, 400, ND_E_PARAM, em);
+                        return 1;
+                    }
+                    nd_http_json(req->fd, 200, er);
+                    cJSON_Delete(er);
+                    cJSON_Delete(jb);
+                    return 1;
+                }
+                cJSON_Delete(jb);
+                nd_http_error_json(req->fd, 400, ND_E_PARAM,
+                                   eerr[0] ? eerr : "提权失败");
+                return 1;
+            }
             cJSON_Delete(jb);
             nd_http_error_json(req->fd, 400, ND_E_PARAM, err[0] ? err : "traceroute 失败");
             return 1;

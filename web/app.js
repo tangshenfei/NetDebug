@@ -2960,7 +2960,7 @@
     const out = $('#ping-out');
     const sum = $('#ping-summary');
     if (!host) return diagNote(out, '请填写目标地址');
-    out.innerHTML = '<div class="conn-note">正在 ping…</div>';
+    out.innerHTML = '<div class="conn-note">正在 ping… 若弹出管理员权限窗口（UAC），请点「是」</div>';
     sum.textContent = '';
     try {
       const r = await api('/api/net/ping', {
@@ -2993,7 +2993,9 @@
         .join('');
       sum.innerHTML = `发送 <b>${r.sent}</b> · 接收 <b>${r.recv}</b> · 丢包 <b>${r.loss_pct.toFixed(
         0
-      )}%</b>${r.recv ? ` · 往返 最小 <b>${fmtMs(r.min_us)}</b> 平均 <b>${fmtMs(r.avg_us)}</b> 最大 <b>${fmtMs(r.max_us)}</b>` : ''}`;
+      )}%</b>${r.recv ? ` · 往返 最小 <b>${fmtMs(r.min_us)}</b> 平均 <b>${fmtMs(r.avg_us)}</b> 最大 <b>${fmtMs(r.max_us)}</b>` : ''}${
+        r.elevated ? ' · <span class="d-ok">已通过管理员权限执行</span>' : ''
+      }`;
     } catch (e) {
       diagNote(out, errText(e));
     }
@@ -3188,7 +3190,7 @@
     const out = $('#trace-out');
     const sum = $('#trace-summary');
     if (!host) return diagNote(out, '请填写目标地址');
-    out.innerHTML = '<div class="conn-note">正在逐跳探测，跳数多时需要一会儿…</div>';
+    out.innerHTML = '<div class="conn-note">正在逐跳探测… 若弹出管理员权限窗口（UAC），请点「是」</div>';
     sum.textContent = '';
     try {
       const r = await api('/api/net/trace', {
@@ -3214,7 +3216,9 @@
         })
         .join('');
       const reached = r.hops.filter((x) => x.ok).length;
-      sum.innerHTML = `共 <b>${r.hops.length}</b> 跳 · 有回应 <b>${reached}</b> 跳`;
+      sum.innerHTML = `共 <b>${r.hops.length}</b> 跳 · 有回应 <b>${reached}</b> 跳${
+        r.elevated ? ' · <span class="d-ok">已通过管理员权限执行</span>' : ''
+      }`;
     } catch (e) {
       diagNote(out, errText(e));
     }

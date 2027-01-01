@@ -944,6 +944,14 @@ beginCase('网络诊断：子网计算、ARP、DNS、端口扫描');
     check(tabs.includes(k), `有 ${k} 标签`);
   }
 
+  /* Ping 数字框必须有可见标签，不能是一排没说明的数字 */
+  const pingLabels = await p.ev(
+    "[...document.querySelectorAll('#dtab-ping .diag-fld')].map(l => l.innerText.replace(/\\s+/g,' ').trim())"
+  );
+  check(pingLabels.includes('次数'), 'Ping 有「次数」标签');
+  check(pingLabels.some((t) => t.startsWith('负载')), 'Ping 有「负载」标签');
+  check(pingLabels.some((t) => t.startsWith('超时')), 'Ping 有「超时」标签');
+
   /* 子网计算器（纯前端，必定可用） */
   await p.ev("document.querySelector('.diag-tab[data-dtab=subnet]').click()");
   await sleep(400);

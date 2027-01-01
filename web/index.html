@@ -284,9 +284,9 @@
           <div class="diag-pane" id="dtab-ping">
             <div class="http-bar">
               <input id="ping-host" type="text" placeholder="目标地址或域名，例如 192.168.1.1">
-              <input id="ping-count" class="w90" type="number" value="4" min="1" max="10" title="次数">
-              <input id="ping-size" class="w90" type="number" value="32" min="8" max="1400" title="负载字节">
-              <input id="ping-timeout" class="w110" type="number" value="1000" min="100" title="超时(ms)">
+              <label class="diag-fld" title="发送几个 ICMP Echo 请求">次数<input id="ping-count" type="number" value="4" min="1" max="10"></label>
+              <label class="diag-fld" title="ICMP 负载大小">负载<input id="ping-size" type="number" value="32" min="8" max="1400"><span>字节</span></label>
+              <label class="diag-fld" title="每个包等待回应的最长时间">超时<input id="ping-timeout" type="number" value="1000" min="100"><span>ms</span></label>
               <button class="primary" id="ping-run">开始</button>
             </div>
             <div class="diag-summary" id="ping-summary"></div>
@@ -297,8 +297,8 @@
           <div class="diag-pane hidden" id="dtab-trace">
             <div class="http-bar">
               <input id="trace-host" type="text" placeholder="目标地址或域名，例如 8.8.8.8">
-              <input id="trace-hops" class="w90" type="number" value="20" min="1" max="64" title="最大跳数">
-              <input id="trace-timeout" class="w110" type="number" value="1000" min="100" title="每跳超时(ms)">
+              <label class="diag-fld" title="最多探测多少跳">最大跳数<input id="trace-hops" type="number" value="20" min="1" max="64"></label>
+              <label class="diag-fld" title="每一跳等待回应的最长时间">每跳超时<input id="trace-timeout" type="number" value="1000" min="100"><span>ms</span></label>
               <button class="primary" id="trace-run">开始追踪</button>
             </div>
             <div class="diag-summary" id="trace-summary"></div>
@@ -310,7 +310,7 @@
             <div class="http-bar">
               <input id="scan-host" type="text" placeholder="目标地址，例如 192.168.1.1">
               <input id="scan-ports" type="text" placeholder="端口，如 22,80,443,8000-8100" value="22,80,443,445,3389,8080">
-              <input id="scan-timeout" class="w110" type="number" value="600" min="100" title="单端口超时(ms)">
+              <label class="diag-fld" title="每个端口等待连接的最长时间">超时<input id="scan-timeout" type="number" value="600" min="100"><span>ms</span></label>
               <button class="primary" id="scan-run">扫描</button>
             </div>
             <div class="diag-summary" id="scan-summary"></div>
@@ -326,7 +326,7 @@
               </select>
               <input id="probe-host" type="text" placeholder="目标地址，例如 192.168.1.1">
               <input id="probe-port" class="w110" type="number" placeholder="端口" value="80">
-              <input id="probe-timeout" class="w110" type="number" value="1000" min="100" title="等待响应(ms)">
+              <label class="diag-fld" title="发出后最多等多久响应">等待<input id="probe-timeout" type="number" value="1000" min="100"><span>ms</span></label>
               <button class="primary" id="probe-run">发送</button>
             </div>
             <div class="http-bar">

@@ -5,6 +5,7 @@
 #include "core/util.h"
 #include "platform/platform.h"
 #include "platform/gui.h"
+#include "platform/netdiag_elevated.h"
 #include "session/service.h"
 #include "session/store.h"
 
@@ -161,6 +162,14 @@ int main(int argc, char **argv)
     if (nd_platform_init() != 0) {
         fprintf(stderr, "network init failed\n");
         return 1;
+    }
+
+    /* 提权辅助模式：只跑一次 ping / traceroute 并把结果写文件后退出，
+     * 不启动 HTTP 服务、不拿单实例锁、不加载界面。 */
+    if (argc >= 3 && !strcmp(argv[1], "--netdiag-elevated")) {
+        int rc = nd_netdiag_elevated_main(argv[2]);
+        nd_platform_cleanup();
+        return rc == 0 ? 0 : 1;
     }
 
     {
